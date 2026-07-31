@@ -1,0 +1,59 @@
+import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
+import { HumanMessage, SystemMessage, AIMessage } from "@langchain/core/messages";
+
+const SYSTEM_PROMPT = `You are a coding assistant for a Lovable-like app builder.
+Help the user build web apps. Keep answers clear and practical.
+When you write code, keep it simple and beginner-friendly.`;
+
+export type AgentMessage = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+function getModel() {
+  const apiKey = process.env.GEMINI_API_KEY;
+
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY is not set");
+  }
+
+  return new ChatGoogleGenerativeAI({
+    model: "gemini-2.0-flash",
+    apiKey,
+    temperature: 0.2,
+  });
+}
+
+export async function runAgentV1(prompt: string, history: AgentMessage[] = []) {
+  const model = getModel();
+
+  const messages = [new SystemMessage(SYSTEM_PROMPT)];
+
+  for (const item of history) {
+    if (item.role === "user") {
+      messages.push(new HumanMessage(item.content));
+    } else {
+      messages.push(new AIMessage(item.content));
+    }
+  }
+
+  messages.push(new HumanMessage(prompt));
+
+  const result = await model.invoke(messages);
+
+  const content = result.content;
+
+  if (typeof content === "string") {
+    return content;
+  }
+
+  // Gemini can return content parts as an array
+  let text = "";
+  for (const part of content) {
+    if (typeof part === "object" && "text" in part) {
+      text += part.text;
+    }
+  }
+
+  return text;
+}

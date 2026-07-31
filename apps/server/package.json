@@ -18,6 +18,8 @@
     "typescript": "^5"
   },
   "dependencies": {
+    "@langchain/core": "^1.2.4",
+    "@langchain/google-genai": "^2.2.0",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "db": "workspace:*",
