@@ -1,10 +1,16 @@
+import { PromptBox } from "@/components/PromptBox"
+
 export function DashboardPage() {
   return (
-    <div className="p-6">
-      <h1 className="text-xl font-semibold">Dashboard</h1>
-      <p className="mt-2 text-sm text-muted-foreground">
-        No global header or footer on dashboard pages.
-      </p>
+    <div className="flex flex-1 flex-col items-center justify-center px-4 py-12">
+      <h1 className="mb-6 font-heading text-3xl font-semibold tracking-tight">
+        What should we build?
+      </h1>
+      <PromptBox
+        onSubmit={(prompt) => {
+          console.log(prompt)
+        }}
+      />
     </div>
   )
 }

@@ -5,6 +5,8 @@ import { HomePage } from "./pages/HomePage"
 import { SignInPage } from "./pages/SignInPage"
 import { SignUpPage } from "./pages/SignUpPage"
 import { DashboardPage } from "./pages/DashboardPage"
+import { ProjectsPage } from "./pages/ProjectsPage"
+import { ProjectChatPage } from "./pages/ProjectChatPage"
 
 function App() {
   return (
@@ -18,7 +20,8 @@ function App() {
 
         <Route path="/dashboard" element={<DashboardLayout />}>
           <Route index element={<DashboardPage />} />
-          <Route path=":projectId" element={<DashboardPage />} />
+          <Route path="projects" element={<ProjectsPage />} />
+          <Route path=":projectId" element={<ProjectChatPage />} />
         </Route>
       </Routes>
     </BrowserRouter>
