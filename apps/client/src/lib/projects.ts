@@ -64,12 +64,13 @@ export async function createProjectMessage(
   projectId: string,
   content: string
 ) {
-  const data = await apiFetch<{ message: ProjectMessage }>(
-    `/projects/${projectId}/messages`,
-    {
-      method: "POST",
-      body: JSON.stringify({ content }),
-    }
-  )
-  return data.message
+  const data = await apiFetch<{
+    message: ProjectMessage
+    assistantMessage: ProjectMessage
+  }>(`/projects/${projectId}/messages`, {
+    method: "POST",
+    body: JSON.stringify({ content }),
+  })
+
+  return data
 }

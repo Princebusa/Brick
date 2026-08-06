@@ -31,7 +31,9 @@ export function DashboardPage() {
       </h1>
       <PromptBox onSubmit={handleSubmit} disabled={creating} />
       {creating ? (
-        <p className="mt-3 text-sm text-muted-foreground">Creating project...</p>
+        <p className="mt-3 text-sm text-muted-foreground">
+          Creating project and asking agent...
+        </p>
       ) : null}
       {error ? <p className="mt-3 text-sm text-destructive">{error}</p> : null}
     </div>

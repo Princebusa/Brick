@@ -19,7 +19,7 @@
   },
   "dependencies": {
     "@langchain/core": "^1.2.4",
-    "@langchain/google-genai": "^2.2.0",
+    "@langchain/openrouter": "^0.4.5",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "db": "workspace:*",

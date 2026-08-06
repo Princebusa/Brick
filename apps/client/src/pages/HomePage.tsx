@@ -53,7 +53,9 @@ export function HomePage() {
         />
 
         {creating ? (
-          <p className="mt-3 text-sm text-white/80">Creating project...</p>
+          <p className="mt-3 text-sm text-white/80">
+            Creating project and asking agent...
+          </p>
         ) : null}
         {error ? <p className="mt-3 text-sm text-red-200">{error}</p> : null}
       </div>

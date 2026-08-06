@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { prisma } from "db";
 import { requireAuth } from "../middleware/auth";
+import { runAgentForChat } from "../orchestrator";
 import {
   createProjectBodySchema,
   updateProjectBodySchema,
@@ -48,17 +49,17 @@ projects.post("/", async (req, res) => {
         },
       },
       include: {
-        chat: {
-          include: {
-            messages: {
-              orderBy: { createdAt: "asc" },
-            },
-          },
-        },
+        chat: true,
       },
     });
 
-    // set s3 key after we have the id
+    if (!project.chat) {
+      res.status(500).json({ error: "Chat was not created" });
+      return;
+    }
+
+    await runAgentForChat(project.chat.id);
+
     const updated = await prisma.project.update({
       where: { id: project.id },
       data: { s3Key: `projects/${project.id}` },
@@ -305,12 +306,17 @@ projects.post("/:id/messages", async (req, res) => {
       },
     });
 
+    const assistantMessage = await runAgentForChat(project.chat.id);
+
     await prisma.project.update({
       where: { id },
       data: { updatedAt: new Date() },
     });
 
-    res.status(201).json({ message });
+    res.status(201).json({
+      message,
+      assistantMessage,
+    });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: "Something went wrong" });

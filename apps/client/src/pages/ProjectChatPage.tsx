@@ -51,8 +51,12 @@ export function ProjectChatPage() {
     setError("")
 
     try {
-      const message = await createProjectMessage(projectId, content)
-      setMessages((current) => [...current, message])
+      const data = await createProjectMessage(projectId, content)
+      setMessages((current) => [
+        ...current,
+        data.message,
+        data.assistantMessage,
+      ])
       await refreshProjects()
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to send message")
@@ -109,7 +113,7 @@ export function ProjectChatPage() {
 
       {sending ? (
         <p className="pb-4 text-center text-sm text-muted-foreground">
-          Sending...
+          Agent is thinking...
         </p>
       ) : null}
       {error ? (
