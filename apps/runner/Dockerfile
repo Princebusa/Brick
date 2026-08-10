@@ -4,10 +4,10 @@ WORKDIR /app
 
 COPY package.json .
 
-RUN bun install
+RUN bun install 
 
 COPY . .
+ 
+EXPOSE 4000 5173
 
-EXPOSE 4000
-
-CMD ["bun", "run", "start"]
+CMD ["bun", "run", "index.ts"]

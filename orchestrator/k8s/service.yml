@@ -1,0 +1,145 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{NAME}}
+  namespace: {{NAMESPACE}}
+  labels:
+    app: brick-project
+    projectId: {{PROJECT_ID}}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: brick-project
+      projectId: {{PROJECT_ID}}
+  template:
+    metadata:
+      labels:
+        app: brick-project
+        projectId: {{PROJECT_ID}}
+    spec:
+      volumes:
+        - name: workspace
+          emptyDir: {}
+      initContainers:
+        - name: fetch-boilerplate
+          image: amazon/aws-cli:2.15.0
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              echo "Syncing React boilerplate from {{S3_BOILERPLATE_URI}}"
+              aws s3 sync "{{S3_BOILERPLATE_URI}}" /workspace
+              echo "Boilerplate ready"
+          env:
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{AWS_SECRET_NAME}}
+                  key: AWS_ACCESS_KEY_ID
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{AWS_SECRET_NAME}}
+                  key: AWS_SECRET_ACCESS_KEY
+            - name: AWS_DEFAULT_REGION
+              valueFrom:
+                secretKeyRef:
+                  name: {{AWS_SECRET_NAME}}
+                  key: AWS_DEFAULT_REGION
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+      containers:
+        - name: runner
+          image: {{RUNNER_IMAGE}}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: runner
+              containerPort: {{RUNNER_PORT}}
+            - name: preview
+              containerPort: {{PREVIEW_PORT}}
+          env:
+            - name: PORT
+              value: "{{RUNNER_PORT}}"
+            - name: WORKSPACE_DIR
+              value: /workspace
+            - name: RUNNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{RUNNER_SECRET_NAME}}
+                  key: RUNNER_TOKEN
+                  optional: true
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: runner
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: runner
+            initialDelaySeconds: 10
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{NAME}}
+  namespace: {{NAMESPACE}}
+  labels:
+    app: brick-project
+    projectId: {{PROJECT_ID}}
+spec:
+  type: ClusterIP
+  selector:
+    app: brick-project
+    projectId: {{PROJECT_ID}}
+  ports:
+    - name: runner
+      port: {{RUNNER_PORT}}
+      targetPort: runner
+    - name: preview
+      port: {{PREVIEW_PORT}}
+      targetPort: preview
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{NAME}}
+  namespace: {{NAMESPACE}}
+  labels:
+    app: brick-project
+    projectId: {{PROJECT_ID}}
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/websocket-services: "{{NAME}}"
+spec:
+  ingressClassName: {{INGRESS_CLASS}}
+  rules:
+    - host: {{PROJECT_ID}}-runner.{{INGRESS_DOMAIN}}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{NAME}}
+                port:
+                  number: {{RUNNER_PORT}}
+    - host: {{PROJECT_ID}}.{{INGRESS_DOMAIN}}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{NAME}}
+                port:
+                  number: {{PREVIEW_PORT}}

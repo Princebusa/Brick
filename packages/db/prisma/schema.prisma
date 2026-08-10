@@ -11,8 +11,8 @@ model User {
   id           String    @id @default(cuid())
   email        String    @unique
   name         String?
-  passwordHash String
   createdAt    DateTime  @default(now())
+  passwordHash String
   projects     Project[]
 }
 
@@ -22,26 +22,26 @@ model Project {
   s3Key      String?
   previewUrl String?
   userId     String
-  user       User     @relation(fields: [userId], references: [id])
-  chat       Chat?
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
+  chat       Chat?
+  user       User     @relation(fields: [userId], references: [id])
 }
 
 model Chat {
   id        String    @id @default(cuid())
   title     String
   projectId String    @unique
+  createdAt DateTime  @default(now())
   project   Project   @relation(fields: [projectId], references: [id])
   messages  Message[]
-  createdAt DateTime  @default(now())
 }
 
 model Message {
   id        String   @id @default(cuid())
-  role      String // user | assistant
+  role      String
   content   String
   chatId    String
-  chat      Chat     @relation(fields: [chatId], references: [id])
   createdAt DateTime @default(now())
+  chat      Chat     @relation(fields: [chatId], references: [id])
 }

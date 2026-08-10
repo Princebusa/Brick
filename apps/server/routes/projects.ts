@@ -3,6 +3,10 @@ import { prisma } from "db";
 import { requireAuth } from "../middleware/auth";
 import { runAgentForChat } from "../orchestrator";
 import {
+  destroyProjectPod,
+  spawnProjectPod,
+} from "../orchestrator/spawnProjectPod";
+import {
   createProjectBodySchema,
   updateProjectBodySchema,
   createMessageBodySchema,
@@ -58,7 +62,9 @@ projects.post("/", async (req, res) => {
       return;
     }
 
-    await runAgentForChat(project.chat.id);
+    // await runAgentForChat(project.chat.id);
+
+    const pod = await spawnProjectPod(project.id);
 
     const updated = await prisma.project.update({
       where: { id: project.id },
@@ -74,7 +80,7 @@ projects.post("/", async (req, res) => {
       },
     });
 
-    res.status(201).json({ project: updated });
+    res.status(201).json({ project: updated, pod });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: "Something went wrong" });
@@ -192,6 +198,10 @@ projects.delete("/:id", async (req, res) => {
       res.status(404).json({ error: "Project not found" });
       return;
     }
+
+    await destroyProjectPod(id).catch((error) => {
+      console.error("Failed to destroy project pod", error);
+    });
 
     await prisma.$transaction(async (tx) => {
       if (existing.chat) {
