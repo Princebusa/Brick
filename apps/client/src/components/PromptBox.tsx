@@ -58,9 +58,9 @@ export function PromptBox({
         onChange={(event) => setValue(event.target.value)}
         onKeyDown={handleKeyDown}
         placeholder={placeholder}
-        rows={3}
+        rows={2}
         disabled={disabled || submitting}
-        className="min-h-[72px] w-full resize-none bg-transparent text-base text-white outline-none placeholder:text-zinc-500 disabled:opacity-60"
+        className="min-h-[56px] w-full resize-none bg-transparent text-sm text-white outline-none placeholder:text-zinc-500 disabled:opacity-60 md:text-base"
       />
 
       <div className="mt-3 flex justify-end">

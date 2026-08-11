@@ -10,8 +10,8 @@ export function DashboardLayout() {
       <SidebarProvider>
         <ProjectsProvider>
           <AppSidebar />
-          <SidebarInset>
-            <div className="flex flex-1 flex-col">
+          <SidebarInset className="min-h-svh overflow-hidden md:min-h-svh">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               <Outlet />
             </div>
           </SidebarInset>
