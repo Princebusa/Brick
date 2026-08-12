@@ -248,7 +248,7 @@ export function ProjectChatPage() {
                   Live preview
                 </p>
                 <p className="max-w-sm text-sm text-muted-foreground">
-                  Preview will appear here once the project pod is running and a
+                  Preview will appear here once the sandbox is running and a
                   preview URL is available.
                 </p>
               </div>
@@ -258,8 +258,7 @@ export function ProjectChatPage() {
               <Code2 className="size-8 text-muted-foreground/50" />
               <p className="font-heading text-base font-medium">Code</p>
               <p className="max-w-sm text-sm text-muted-foreground">
-                Project files will show here. File explorer and editor come
-                next.
+                Project files will show here once the sandbox is connected.
               </p>
             </div>
           )}
