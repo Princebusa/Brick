@@ -11,6 +11,7 @@ export type Project = {
   name: string | null
   s3Key: string | null
   previewUrl: string | null
+  sandboxId: string | null
   userId: string
   createdAt: string
   updatedAt: string

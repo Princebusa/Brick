@@ -3,6 +3,10 @@ import { prisma } from "db";
 import { requireAuth } from "../middleware/auth";
 import { runAgentForChat } from "../orchestrator";
 import {
+  destroySandbox,
+  spawnSandbox,
+} from "../orchestrator/spawnSandbox";
+import {
   createProjectBodySchema,
   updateProjectBodySchema,
   createMessageBodySchema,
@@ -60,10 +64,13 @@ projects.post("/", async (req, res) => {
 
     // await runAgentForChat(project.chat.id);
 
+    const sandbox = await spawnSandbox(project.id);
+
     const updated = await prisma.project.update({
       where: { id: project.id },
       data: {
         s3Key: `projects/${project.id}`,
+        sandboxId: sandbox.sandboxId,
       },
       include: {
         chat: {
@@ -193,6 +200,12 @@ projects.delete("/:id", async (req, res) => {
     if (!existing) {
       res.status(404).json({ error: "Project not found" });
       return;
+    }
+
+    if (existing.sandboxId) {
+      await destroySandbox(existing.sandboxId).catch((error) => {
+        console.error("Failed to destroy sandbox", error);
+      });
     }
 
     await prisma.$transaction(async (tx) => {
