@@ -7,6 +7,10 @@ import {
   spawnSandbox,
 } from "../orchestrator/spawnSandbox";
 import {
+  listSandboxPath,
+  readSandboxFile,
+} from "../orchestrator/sandboxFs";
+import {
   createProjectBodySchema,
   updateProjectBodySchema,
   createMessageBodySchema,
@@ -143,6 +147,75 @@ projects.get("/:id", async (req, res) => {
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: "Something went wrong" });
+  }
+});
+
+projects.get("/:id/files", async (req, res) => {
+  try {
+    const userId = req.userId!;
+    const id = req.params.id;
+    const relativePath =
+      typeof req.query.path === "string" && req.query.path
+        ? req.query.path
+        : ".";
+
+    const project = await prisma.project.findFirst({
+      where: { id, userId },
+    });
+
+    if (!project) {
+      res.status(404).json({ error: "Project not found" });
+      return;
+    }
+
+    if (!project.sandboxId) {
+      res.status(400).json({ error: "Project has no sandbox" });
+      return;
+    }
+
+    const entries = await listSandboxPath(project.sandboxId, relativePath);
+    res.json({ path: relativePath, entries });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({
+      error: error instanceof Error ? error.message : "Failed to list files",
+    });
+  }
+});
+
+projects.get("/:id/files/content", async (req, res) => {
+  try {
+    const userId = req.userId!;
+    const id = req.params.id;
+    const relativePath =
+      typeof req.query.path === "string" ? req.query.path : "";
+
+    if (!relativePath) {
+      res.status(400).json({ error: "path is required" });
+      return;
+    }
+
+    const project = await prisma.project.findFirst({
+      where: { id, userId },
+    });
+
+    if (!project) {
+      res.status(404).json({ error: "Project not found" });
+      return;
+    }
+
+    if (!project.sandboxId) {
+      res.status(400).json({ error: "Project has no sandbox" });
+      return;
+    }
+
+    const content = await readSandboxFile(project.sandboxId, relativePath);
+    res.json({ path: relativePath, content });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({
+      error: error instanceof Error ? error.message : "Failed to read file",
+    });
   }
 });
 

@@ -7,11 +7,11 @@ import { ProjectsProvider } from "@/projects/ProjectsContext"
 export function DashboardLayout() {
   return (
     <TooltipProvider>
-      <SidebarProvider>
+      <SidebarProvider className="!h-svh max-h-svh min-h-0 overflow-hidden">
         <ProjectsProvider>
           <AppSidebar />
-          <SidebarInset className="min-h-svh overflow-hidden md:min-h-svh">
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <SidebarInset className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+            <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
               <Outlet />
             </div>
           </SidebarInset>

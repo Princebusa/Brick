@@ -1,21 +1,7 @@
-import path from "node:path";
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import type { Sandbox } from "e2b";
-
-const WORKSPACE = "/home/user/app";
-
-function resolveWorkspacePath(relativePath: string) {
-  const cleaned = relativePath.replaceAll("\\", "/").replace(/^\/+/, "");
-  const normalized = path.posix.normalize(cleaned).replace(/^(\.\.(\/|$))+/, "");
-  const absolute = path.posix.resolve(WORKSPACE, normalized);
-
-  if (absolute !== WORKSPACE && !absolute.startsWith(WORKSPACE + "/")) {
-    throw new Error("Path escapes workspace");
-  }
-
-  return absolute;
-}
+import { resolveWorkspacePath } from "../sandboxFs";
 
 export function createSandboxFileTools(sandbox: Sandbox) {
   const readFile = tool(
