@@ -1,11 +1,22 @@
 import { prisma } from "db";
-import { runAgentV1, type AgentMessage } from "../orchestrator";
+import { runAgentV1, type AgentMessage } from "./agent/v1";
 
 export async function runAgentForChat(chatId: string) {
-  const messages = await prisma.message.findMany({
-    where: { chatId },
-    orderBy: { createdAt: "asc" },
+  const chat = await prisma.chat.findUnique({
+    where: { id: chatId },
+    include: {
+      project: true,
+      messages: {
+        orderBy: { createdAt: "asc" },
+      },
+    },
   });
+
+  if (!chat) {
+    throw new Error("Chat not found");
+  }
+
+  const messages = chat.messages;
 
   if (messages.length === 0) {
     throw new Error("No messages in chat");
@@ -33,7 +44,11 @@ export async function runAgentForChat(chatId: string) {
     }
   }
 
-  const reply = await runAgentV1(latest.content, history);
+  const reply = await runAgentV1(
+    latest.content,
+    history,
+    chat.project.sandboxId
+  );
 
   const assistantMessage = await prisma.message.create({
     data: {
