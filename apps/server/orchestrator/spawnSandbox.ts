@@ -1,6 +1,7 @@
 import { Sandbox } from "e2b";
 
 const DEFAULT_TIMEOUT_MS = 60 * 60 * 1000;
+const PREVIEW_PORT = 5173;
 
 export async function spawnSandbox(projectId: string) {
   const template = process.env.E2B_TEMPLATE;
@@ -15,8 +16,11 @@ export async function spawnSandbox(projectId: string) {
     ? await Sandbox.create(template, options)
     : await Sandbox.create(options);
 
+  const previewUrl = `https://${sandbox.getHost(PREVIEW_PORT)}`;
+
   return {
     sandboxId: sandbox.sandboxId,
+    previewUrl,
   };
 }
 

@@ -71,6 +71,7 @@ projects.post("/", async (req, res) => {
       data: {
         s3Key: `projects/${project.id}`,
         sandboxId: sandbox.sandboxId,
+        previewUrl: sandbox.previewUrl,
       },
       include: {
         chat: {
