@@ -7,9 +7,11 @@ import projectRoutes from "./routes/projects";
 
 const app = express();
 
+const CLIENT_URL = (process.env.CLIENT_URL || "").replace(/\/$/, "");
+
 app.use(
   cors({
-    origin: process.env.CLIENT_URL,
+    origin: CLIENT_URL || true,
     credentials: true,
   })
 );

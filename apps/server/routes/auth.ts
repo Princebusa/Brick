@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import { prisma } from "db";
 import { JWT_SECRET, requireAuth } from "../middleware/auth";
 import { signupBodySchema, signinBodySchema } from "../types/auth";
+import { authCookieOptions } from "../lib/authCookie";
 
 const auth = Router();
 
@@ -40,12 +41,7 @@ auth.post("/signup", async (req, res) => {
       expiresIn: "7d",
     });
 
-    res.cookie("token", token, {
-      httpOnly: true,
-      sameSite: "lax",
-      path: "/",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    res.cookie("token", token, authCookieOptions());
 
     res.status(201).json({
       user: {
@@ -91,12 +87,7 @@ auth.post("/signin", async (req, res) => {
       expiresIn: "7d",
     });
 
-    res.cookie("token", token, {
-      httpOnly: true,
-      sameSite: "lax",
-      path: "/",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    res.cookie("token", token, authCookieOptions());
 
     res.json({
       user: {
@@ -136,7 +127,7 @@ auth.get("/me", requireAuth, async (req, res) => {
 });
 
 auth.post("/logout", (_req, res) => {
-  res.clearCookie("token", { path: "/" });
+  res.clearCookie("token", authCookieOptions());
   res.json({ ok: true });
 });
 
