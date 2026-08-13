@@ -66,17 +66,21 @@ projects.post("/", async (req, res) => {
       return;
     }
 
-    // await runAgentForChat(project.chat.id);
-
     const sandbox = await spawnSandbox(project.id);
 
-    const updated = await prisma.project.update({
+    await prisma.project.update({
       where: { id: project.id },
       data: {
         s3Key: `projects/${project.id}`,
         sandboxId: sandbox.sandboxId,
         previewUrl: sandbox.previewUrl,
       },
+    });
+
+    await runAgentForChat(project.chat.id);
+
+    const updated = await prisma.project.findUnique({
+      where: { id: project.id },
       include: {
         chat: {
           include: {
