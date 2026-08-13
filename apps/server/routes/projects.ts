@@ -3,9 +3,12 @@ import { prisma } from "db";
 import { requireAuth } from "../middleware/auth";
 import { runAgentForChat } from "../orchestrator";
 import {
+  clearBackupTimer,
   destroySandbox,
   spawnSandbox,
 } from "../orchestrator/spawnSandbox";
+import { ensureProjectSandbox } from "../orchestrator/ensureProjectSandbox";
+import { backupSandboxToS3 } from "../orchestrator/sandboxBackup";
 import {
   listSandboxPath,
   readSandboxFile,
@@ -25,6 +28,20 @@ function chatTitleFromPrompt(prompt: string) {
     return prompt;
   }
   return prompt.slice(0, 57) + "...";
+}
+
+async function saveSandboxOnProject(
+  projectId: string,
+  sandbox: { sandboxId: string; previewUrl: string | null }
+) {
+  return prisma.project.update({
+    where: { id: projectId },
+    data: {
+      sandboxId: sandbox.sandboxId,
+      previewUrl: sandbox.previewUrl,
+      s3Key: `projects/${projectId}`,
+    },
+  });
 }
 
 projects.post("/", async (req, res) => {
@@ -147,7 +164,28 @@ projects.get("/:id", async (req, res) => {
       return;
     }
 
-    res.json({ project });
+    const sandbox = await ensureProjectSandbox(project);
+    if (
+      sandbox.sandboxId !== project.sandboxId ||
+      sandbox.previewUrl !== project.previewUrl
+    ) {
+      await saveSandboxOnProject(project.id, sandbox);
+    }
+
+    const fresh = await prisma.project.findFirst({
+      where: { id, userId },
+      include: {
+        chat: {
+          include: {
+            messages: {
+              orderBy: { createdAt: "asc" },
+            },
+          },
+        },
+      },
+    });
+
+    res.json({ project: fresh });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: "Something went wrong" });
@@ -172,12 +210,12 @@ projects.get("/:id/files", async (req, res) => {
       return;
     }
 
-    if (!project.sandboxId) {
-      res.status(400).json({ error: "Project has no sandbox" });
-      return;
+    const sandbox = await ensureProjectSandbox(project);
+    if (sandbox.sandboxId !== project.sandboxId) {
+      await saveSandboxOnProject(project.id, sandbox);
     }
 
-    const entries = await listSandboxPath(project.sandboxId, relativePath);
+    const entries = await listSandboxPath(sandbox.sandboxId, relativePath);
     res.json({ path: relativePath, entries });
   } catch (error) {
     console.error(error);
@@ -208,12 +246,12 @@ projects.get("/:id/files/content", async (req, res) => {
       return;
     }
 
-    if (!project.sandboxId) {
-      res.status(400).json({ error: "Project has no sandbox" });
-      return;
+    const sandbox = await ensureProjectSandbox(project);
+    if (sandbox.sandboxId !== project.sandboxId) {
+      await saveSandboxOnProject(project.id, sandbox);
     }
 
-    const content = await readSandboxFile(project.sandboxId, relativePath);
+    const content = await readSandboxFile(sandbox.sandboxId, relativePath);
     res.json({ path: relativePath, content });
   } catch (error) {
     console.error(error);
@@ -281,6 +319,10 @@ projects.delete("/:id", async (req, res) => {
     }
 
     if (existing.sandboxId) {
+      await backupSandboxToS3(existing.sandboxId, existing.id).catch((error) => {
+        console.error("Failed to backup sandbox before destroy", error);
+      });
+      clearBackupTimer(existing.id);
       await destroySandbox(existing.sandboxId).catch((error) => {
         console.error("Failed to destroy sandbox", error);
       });
@@ -389,6 +431,11 @@ projects.post("/:id/messages", async (req, res) => {
     if (!project || !project.chat) {
       res.status(404).json({ error: "Project not found" });
       return;
+    }
+
+    const sandbox = await ensureProjectSandbox(project);
+    if (sandbox.sandboxId !== project.sandboxId) {
+      await saveSandboxOnProject(project.id, sandbox);
     }
 
     const message = await prisma.message.create({

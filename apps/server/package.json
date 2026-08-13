@@ -18,6 +18,7 @@
     "typescript": "^5"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1109.0",
     "@langchain/core": "^1.2.4",
     "@langchain/openrouter": "^0.4.5",
     "cookie-parser": "^1.4.7",
