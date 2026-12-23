@@ -16,6 +16,7 @@ type WorkspacePanelProps = {
   onTabChange: (tab: WorkspaceTab) => void
   previewUrl: string | null
   sandboxId: string | null
+  sandboxError?: string
   iframeKey: number
   onRefreshPreview: () => void
   files: {
@@ -36,10 +37,14 @@ export function WorkspacePanel({
   onTabChange,
   previewUrl,
   sandboxId,
+  sandboxError,
   iframeKey,
   onRefreshPreview,
   files,
 }: WorkspacePanelProps) {
+  const pendingMessage = sandboxError
+    ? sandboxError
+    : "Starting the sandbox… this can take a few seconds."
   return (
     <section className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <div className="flex h-13 shrink-0 items-center gap-1  px-2">
@@ -116,8 +121,13 @@ export function WorkspacePanel({
               <p className="font-heading text-base font-medium text-zinc-200">
                 Live preview
               </p>
-              <p className="max-w-sm text-sm text-zinc-500">
-                Preview appears here when the sandbox is running.
+              <p
+                className={cn(
+                  "max-w-sm text-sm",
+                  sandboxError ? "text-red-400" : "text-zinc-500"
+                )}
+              >
+                {pendingMessage}
               </p>
             </div>
           )
@@ -127,8 +137,13 @@ export function WorkspacePanel({
             <p className="font-heading text-base font-medium text-zinc-200">
               Code
             </p>
-            <p className="max-w-sm text-sm text-zinc-500">
-              This project has no sandbox yet.
+            <p
+              className={cn(
+                "max-w-sm text-sm",
+                sandboxError ? "text-red-400" : "text-zinc-500"
+              )}
+            >
+              {pendingMessage}
             </p>
           </div>
         ) : (

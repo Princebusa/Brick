@@ -31,6 +31,8 @@ export function ChatComposer({
     try {
       await onSubmit?.(prompt)
       setValue("")
+    } catch {
+      // The parent surfaces the error; keep the draft so the user can retry.
     } finally {
       setSubmitting(false)
     }

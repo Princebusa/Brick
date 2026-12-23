@@ -10,13 +10,17 @@ import { ChatPanel } from "@/components/project-chat/ChatPanel"
 import { PanelResizeHandle } from "@/components/project-chat/PanelResizeHandle"
 import { WorkspacePanel } from "@/components/project-chat/WorkspacePanel"
 import { useSandboxFiles } from "@/hooks/useSandboxFiles"
+import { createLiveRun, reduceLiveRun, type LiveRun } from "@/lib/liveRun"
 import {
+  cancelProjectRun,
   createProjectMessage,
+  ensureProjectSandbox,
   getProject,
   getProjectTitle,
   type ProjectMessage,
   type ProjectWithMessages,
 } from "@/lib/projects"
+import { subscribeToRun, type RunEvent } from "@/lib/runStream"
 import { useProjects } from "@/projects/ProjectsContext"
 
 const MIN_CHAT_PCT = 24
@@ -32,97 +36,213 @@ export function ProjectChatPage() {
   const [messages, setMessages] = useState<ProjectMessage[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
-  const [sending, setSending] = useState(false)
+  const [sandboxReady, setSandboxReady] = useState(false)
+  const [sandboxError, setSandboxError] = useState("")
+  const [run, setRun] = useState<LiveRun | null>(null)
   const [chatWidthPct, setChatWidthPct] = useState(DEFAULT_CHAT_PCT)
   const [rightTab, setRightTab] = useState<RightTab>("preview")
   const [dragging, setDragging] = useState(false)
   const [iframeKey, setIframeKey] = useState(0)
   const layoutRef = useRef<HTMLDivElement>(null)
-  const files = useSandboxFiles(projectId, Boolean(project?.sandboxId))
+  const unsubscribeRef = useRef<(() => void) | null>(null)
+  const files = useSandboxFiles(projectId, sandboxReady)
+  const filesRef = useRef(files)
 
   useEffect(() => {
-    async function load() {
-      if (!projectId) {
+    filesRef.current = files
+  })
+
+  const handleRunEvent = useCallback(
+    (event: RunEvent) => {
+      if (event.type === "sandbox.ready") {
+        setProject((current) =>
+          current
+            ? {
+                ...current,
+                sandboxId: event.sandboxId,
+                previewUrl: event.previewUrl,
+              }
+            : current
+        )
+        setSandboxReady(true)
+        setSandboxError("")
         return
       }
 
-      setLoading(true)
-      setError("")
+      if (event.type === "run.finished") {
+        unsubscribeRef.current = null
+        setRun(null)
 
-      try {
-        const data = await getProject(projectId)
-        setProject(data)
-        setMessages(data.chat?.messages || [])
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to load project")
-      } finally {
-        setLoading(false)
+        const message = event.message
+        if (message) {
+          setMessages((current) =>
+            current.some((item) => item.id === message.id)
+              ? current
+              : [...current, message]
+          )
+        } else if (event.error) {
+          setError(event.error)
+        }
+
+        void refreshProjects()
+        void filesRef.current.refreshTree().then(() => {
+          const selected = filesRef.current.selectedPath
+          if (selected) {
+            filesRef.current.openFile(selected)
+          }
+        })
+        setIframeKey((value) => value + 1)
+        return
       }
-    }
 
-    load()
-  }, [projectId])
+      setRun((current) => (current ? reduceLiveRun(current, event) : current))
+    },
+    [refreshProjects]
+  )
 
-  const onPointerMove = useCallback((event: PointerEvent) => {
-    const layout = layoutRef.current
-    if (!layout) {
+  const attachToRun = useCallback(
+    (id: string, runId: string) => {
+      unsubscribeRef.current?.()
+      setRun(createLiveRun(runId))
+      unsubscribeRef.current = subscribeToRun(id, runId, handleRunEvent)
+    },
+    [handleRunEvent]
+  )
+
+  useEffect(() => {
+    if (!projectId) {
       return
     }
 
-    const rect = layout.getBoundingClientRect()
-    const next = ((event.clientX - rect.left) / rect.width) * 100
-    setChatWidthPct(Math.min(MAX_CHAT_PCT, Math.max(MIN_CHAT_PCT, next)))
-  }, [])
+    let cancelled = false
+    const id = projectId
 
-  const stopDragging = useCallback(() => {
-    setDragging(false)
-    document.body.style.cursor = ""
-    document.body.style.userSelect = ""
-    window.removeEventListener("pointermove", onPointerMove)
-    window.removeEventListener("pointerup", stopDragging)
-  }, [onPointerMove])
+    async function load() {
+      setLoading(true)
+      setError("")
+      setSandboxReady(false)
+      setSandboxError("")
+      setRun(null)
+
+      try {
+        const data = await getProject(id)
+        if (cancelled) {
+          return
+        }
+        setProject(data.project)
+        setMessages(data.project.chat?.messages || [])
+        if (data.activeRun) {
+          attachToRun(id, data.activeRun.runId)
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Failed to load project")
+        }
+        return
+      } finally {
+        if (!cancelled) {
+          setLoading(false)
+        }
+      }
+
+      try {
+        const sandbox = await ensureProjectSandbox(id)
+        if (cancelled) {
+          return
+        }
+        setProject((current) =>
+          current
+            ? {
+                ...current,
+                sandboxId: sandbox.sandboxId,
+                previewUrl: sandbox.previewUrl,
+              }
+            : current
+        )
+        setSandboxReady(true)
+      } catch (err) {
+        if (!cancelled) {
+          setSandboxError(
+            err instanceof Error ? err.message : "Failed to start sandbox"
+          )
+        }
+      }
+    }
+
+    void load()
+
+    return () => {
+      cancelled = true
+      unsubscribeRef.current?.()
+      unsubscribeRef.current = null
+    }
+  }, [projectId, attachToRun])
+
+  const stopDragRef = useRef<(() => void) | null>(null)
 
   function startDragging(event: ReactPointerEvent<HTMLDivElement>) {
     event.preventDefault()
     setDragging(true)
     document.body.style.cursor = "col-resize"
     document.body.style.userSelect = "none"
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const layout = layoutRef.current
+      if (!layout) {
+        return
+      }
+
+      const rect = layout.getBoundingClientRect()
+      const next = ((moveEvent.clientX - rect.left) / rect.width) * 100
+      setChatWidthPct(Math.min(MAX_CHAT_PCT, Math.max(MIN_CHAT_PCT, next)))
+    }
+
+    const stop = () => {
+      setDragging(false)
+      document.body.style.cursor = ""
+      document.body.style.userSelect = ""
+      window.removeEventListener("pointermove", onPointerMove)
+      window.removeEventListener("pointerup", stop)
+      stopDragRef.current = null
+    }
+
     window.addEventListener("pointermove", onPointerMove)
-    window.addEventListener("pointerup", stopDragging)
+    window.addEventListener("pointerup", stop)
+    stopDragRef.current = stop
   }
 
   useEffect(() => {
-    return () => {
-      window.removeEventListener("pointermove", onPointerMove)
-      window.removeEventListener("pointerup", stopDragging)
-    }
-  }, [onPointerMove, stopDragging])
+    return () => stopDragRef.current?.()
+  }, [])
 
   async function handleSubmit(content: string) {
-    if (!projectId) {
+    if (!projectId || run) {
       return
     }
 
-    setSending(true)
     setError("")
 
     try {
       const data = await createProjectMessage(projectId, content)
-      setMessages((current) => [
-        ...current,
-        data.message,
-        data.assistantMessage,
-      ])
-      await refreshProjects()
-      await files.refreshTree()
-      if (files.selectedPath) {
-        await files.openFile(files.selectedPath)
-      }
-      setIframeKey((value) => value + 1)
+      setMessages((current) => [...current, data.message])
+      attachToRun(projectId, data.runId)
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to send message")
-    } finally {
-      setSending(false)
+      throw err
+    }
+  }
+
+  async function handleStop() {
+    if (!projectId || !run) {
+      return
+    }
+
+    setRun((current) => (current ? { ...current, status: "Stopping…" } : current))
+
+    try {
+      await cancelProjectRun(projectId, run.runId)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to stop")
     }
   }
 
@@ -154,9 +274,10 @@ export function ProjectChatPage() {
         <ChatPanel
           title={getProjectTitle(project)}
           messages={messages}
-          sending={sending}
+          run={run}
           error={error}
           onSubmit={handleSubmit}
+          onStop={handleStop}
         />
       </div>
 
@@ -168,8 +289,9 @@ export function ProjectChatPage() {
       <WorkspacePanel
         tab={rightTab}
         onTabChange={setRightTab}
-        previewUrl={project.previewUrl}
-        sandboxId={project.sandboxId}
+        previewUrl={sandboxReady ? project.previewUrl : null}
+        sandboxId={sandboxReady ? project.sandboxId : null}
+        sandboxError={sandboxError}
         iframeKey={iframeKey}
         onRefreshPreview={() => setIframeKey((value) => value + 1)}
         files={files}
