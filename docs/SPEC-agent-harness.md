@@ -101,8 +101,21 @@ and passed to model calls and commands.
 - History keeps the most recent `AGENT_HISTORY_MESSAGES` (default 20)
   messages; older ones are dropped.
 - Individual historical messages are capped at 4,000 chars.
+- Assistant history also carries the persisted tool actions from that reply
+  (`[Actions taken in that reply: …]` from `Message.parts`), so later turns
+  know exactly which files were created/edited even if the text summary was
+  truncated.
+- The system prompt explicitly establishes this memory ("you have the full
+  history above; never claim you have no context") — without it, smaller
+  models answer meta questions about memory with a canned denial despite the
+  history being in the prompt.
+- The project snapshot additionally includes the current contents of the
+  entry files (`src/App.tsx`, `src/main.tsx`, `src/index.css`, `src/App.css`,
+  `index.html`), so the model rarely spends steps re-reading them.
 - Tool outputs inside the current run are capped at `TOOL_OUTPUT_LIMIT`
   (default 12,000 chars), with a truncation notice.
+- When the step limit (`AGENT_MAX_STEPS`, default 40) is exhausted, the build
+  is still verified once and the partial result reported honestly.
 
 ## 4. Tools
 

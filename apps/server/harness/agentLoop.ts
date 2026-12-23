@@ -219,6 +219,32 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
     },
   };
 
+  type Verification = { ok: boolean; skipped: boolean; output: string };
+
+  const runVerification = async (): Promise<Verification> => {
+    emit({ type: "status", message: "Checking the build…" });
+    emit({ type: "verify.started", command: options.verifyCommand });
+
+    const result = await execInSandbox(sandbox, options.verifyCommand, {
+      signal,
+      timeoutMs: 180_000,
+    });
+    throwIfCancelled(signal);
+
+    const output = truncate(formatExecResult(result), 6_000);
+
+    if (verificationSkipped(output)) {
+      emit({ type: "verify.finished", ok: true, output: "No build script; skipped." });
+      verified = null;
+      return { ok: true, skipped: true, output };
+    }
+
+    const ok = result.exitCode === 0;
+    verified = ok;
+    emit({ type: "verify.finished", ok, output: ok ? "Build succeeded." : output });
+    return { ok, skipped: false, output };
+  };
+
   for (let step = 1; step <= options.maxSteps; step++) {
     throwIfCancelled(signal);
     emit({ type: "status", message: step === 1 ? "Thinking…" : "Working…" });
@@ -252,34 +278,16 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
     if (calls.length === 0) {
       if (mutatedSinceVerify && options.verifyCommand) {
         mutatedSinceVerify = false;
-        emit({ type: "status", message: "Checking the build…" });
-        emit({ type: "verify.started", command: options.verifyCommand });
+        const verification = await runVerification();
 
-        const result = await execInSandbox(sandbox, options.verifyCommand, {
-          signal,
-          timeoutMs: 180_000,
-        });
-        throwIfCancelled(signal);
-
-        const output = truncate(formatExecResult(result), 6_000);
-
-        if (verificationSkipped(output)) {
-          emit({ type: "verify.finished", ok: true, output: "No build script; skipped." });
-          verified = null;
-        } else {
-          const ok = result.exitCode === 0;
-          verified = ok;
-          emit({ type: "verify.finished", ok, output: ok ? "Build succeeded." : output });
-
-          if (!ok && repairs < options.maxRepairs) {
-            repairs++;
-            messages.push(
-              new HumanMessage(
-                `[Automated check] \`${options.verifyCommand}\` failed after your changes. Fix the errors below, then reply with a short summary.\n\n${output}`
-              )
-            );
-            continue;
-          }
+        if (!verification.ok && repairs < options.maxRepairs) {
+          repairs++;
+          messages.push(
+            new HumanMessage(
+              `[Automated check] \`${options.verifyCommand}\` failed after your changes. Fix the errors below, then reply with a short summary.\n\n${verification.output}`
+            )
+          );
+          continue;
         }
       }
 
@@ -337,9 +345,31 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
     }
   }
 
-  const text =
-    (allText.trim() ? allText.trim() + "\n\n" : "") +
+  // Steps ran out. If files changed since the last check, still verify the
+  // build once so the user knows whether the partial work compiles.
+  if (mutatedSinceVerify && options.verifyCommand) {
+    mutatedSinceVerify = false;
+    try {
+      await runVerification();
+    } catch (error) {
+      if (signal.aborted) {
+        throw new RunCancelledError();
+      }
+      console.warn("[agent] verification after step limit failed", error);
+    }
+  }
+
+  let text = allText.trim();
+  text =
+    (text ? text + "\n\n" : "") +
     "I reached the step limit for a single request. Send another message to let me continue.";
+
+  if (verified === true) {
+    text += "\n\nThe build passes with the changes made so far.";
+  } else if (verified === false) {
+    text +=
+      "\n\n⚠️ The project still has build errors. Send another message and I'll fix them.";
+  }
 
   return { text, parts, steps: options.maxSteps, mutated, verified };
 }

@@ -115,6 +115,36 @@ export function cancelRun(projectId: string, runId: string) {
   return true;
 }
 
+type StoredPart = {
+  name?: unknown;
+  summary?: unknown;
+  args?: { path?: unknown };
+};
+
+/** Human-readable list of what an earlier reply did, from its persisted parts. */
+function actionsFromParts(parts: unknown): string[] | undefined {
+  if (!Array.isArray(parts) || parts.length === 0) {
+    return undefined;
+  }
+
+  const actions = parts
+    .map((part) => {
+      const stored = part as StoredPart;
+      if (typeof stored.summary === "string" && stored.summary.trim()) {
+        return stored.summary.trim();
+      }
+      const path = stored.args?.path;
+      if (typeof stored.name === "string" && typeof path === "string") {
+        return `${stored.name} ${path}`;
+      }
+      return typeof stored.name === "string" ? stored.name : "";
+    })
+    .filter(Boolean)
+    .slice(0, 30);
+
+  return actions.length > 0 ? actions : undefined;
+}
+
 async function loadRunContext(active: ActiveRun) {
   const chat = await prisma.chat.findUnique({
     where: { id: active.chatId },
@@ -141,6 +171,8 @@ async function loadRunContext(active: ActiveRun) {
     .map((message) => ({
       role: message.role as "user" | "assistant",
       content: message.content,
+      actions:
+        message.role === "assistant" ? actionsFromParts(message.parts) : undefined,
     }));
 
   return { project: chat.project, prompt: userMessage.content, history };

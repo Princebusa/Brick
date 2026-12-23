@@ -66,6 +66,25 @@ describe("compactHistory", () => {
     const out = compactHistory(items, 3);
     expect(out.map((item) => item.content)).toEqual(["m4", "m5"]);
   });
+
+  test("appends persisted tool actions to assistant history", () => {
+    const out = compactHistory(
+      [
+        { role: "user", content: "create todo app" },
+        {
+          role: "assistant",
+          content: "I built the Todo app.",
+          actions: ["Wrote src/components/TodoApp.tsx", "Edited src/App.tsx"],
+        },
+      ],
+      20
+    );
+
+    expect(out[1]?.content).toContain("I built the Todo app.");
+    expect(out[1]?.content).toContain(
+      "[Actions taken in that reply: Wrote src/components/TodoApp.tsx; Edited src/App.tsx]"
+    );
+  });
 });
 
 describe("messageText", () => {

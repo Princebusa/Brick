@@ -103,7 +103,12 @@ export function applyEdit(
   return { ok: true, content, replacements: replaceAll ? count : 1 };
 }
 
-export type HistoryItem = { role: "user" | "assistant"; content: string };
+export type HistoryItem = {
+  role: "user" | "assistant";
+  content: string;
+  /** Tool actions from that reply (e.g. "Wrote src/App.tsx"), if persisted. */
+  actions?: string[];
+};
 
 export function compactHistory(
   items: HistoryItem[],
@@ -116,10 +121,16 @@ export function compactHistory(
     recent.shift();
   }
 
-  return recent.map((item) => ({
-    role: item.role,
-    content: truncate(item.content, maxCharsPerMessage),
-  }));
+  return recent.map((item) => {
+    let content = truncate(item.content, maxCharsPerMessage);
+
+    if (item.role === "assistant" && item.actions && item.actions.length > 0) {
+      const actions = truncate(item.actions.slice(0, 30).join("; "), 600);
+      content += `\n\n[Actions taken in that reply: ${actions}]`;
+    }
+
+    return { role: item.role, content };
+  });
 }
 
 export function shellQuote(value: string) {

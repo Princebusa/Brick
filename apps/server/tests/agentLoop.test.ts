@@ -240,6 +240,68 @@ describe("runAgentLoop", () => {
     ).rejects.toBeInstanceOf(RunCancelledError);
   });
 
+  test("passes conversation history (with actions) to the model", async () => {
+    const { sandbox } = fakeSandbox({ "src/App.tsx": "export default () => null" });
+    const seen: BaseMessage[][] = [];
+
+    const result = await runAgentLoop({
+      sandbox,
+      model: fakeModel([{ text: "Yes, you asked me to create a todo app." }], seen),
+      tools: agentTools,
+      prompt: "do you have context about my past questions?",
+      history: [
+        { role: "user", content: "create todo app" },
+        {
+          role: "assistant",
+          content: "I built the Todo app.",
+          actions: ["Wrote src/components/TodoApp.tsx"],
+        },
+      ],
+      signal: new AbortController().signal,
+      emit: () => {},
+      options,
+    });
+
+    expect(result.text).toContain("todo app");
+
+    const firstTurn = seen[0] ?? [];
+    const contents = firstTurn.map((message) => String(message.content));
+    // System prompt must establish that the history below is real memory.
+    expect(contents[0]).toContain("Conversation memory");
+    expect(contents).toContain("create todo app");
+    expect(contents.some((c) => c.includes("Wrote src/components/TodoApp.tsx"))).toBe(true);
+    expect(contents.at(-1)).toBe("do you have context about my past questions?");
+    // Entry files are included in the snapshot so the model need not re-read them.
+    expect(contents[0]).toContain("Key files — current contents");
+    expect(contents[0]).toContain("export default () => null");
+  });
+
+  test("still verifies the build when the step limit runs out", async () => {
+    const build = (cmd: string) =>
+      cmd === "npm run build" ? { exitCode: 0 } : { exitCode: 0 };
+    const { sandbox, commands } = fakeSandbox({ "src/a.ts": "x" }, build);
+
+    const result = await runAgentLoop({
+      sandbox,
+      model: fakeModel([
+        { calls: [{ name: "write_file", args: { path: "src/a.ts", content: "y" } }] },
+        { calls: [{ name: "read_file", args: { path: "src/a.ts" } }] },
+      ]),
+      tools: agentTools,
+      prompt: "change a",
+      history: [],
+      signal: new AbortController().signal,
+      emit: () => {},
+      options: { ...options, maxSteps: 2 },
+    });
+
+    expect(result.steps).toBe(2);
+    expect(commands).toContain("npm run build");
+    expect(result.verified).toBe(true);
+    expect(result.text).toContain("step limit");
+    expect(result.text).toContain("build passes");
+  });
+
   test("respects the step limit", async () => {
     const { sandbox } = fakeSandbox({ "a.txt": "a" });
     const turns = Array.from({ length: 20 }, () => ({

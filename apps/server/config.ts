@@ -23,7 +23,7 @@ const envSchema = z.object({
   AWS_REGION: z.string().default("us-east-1"),
   S3_BUCKET: z.string().optional(),
 
-  AGENT_MAX_STEPS: numberFromEnv(25),
+  AGENT_MAX_STEPS: numberFromEnv(40),
   AGENT_MAX_REPAIRS: z.coerce.number().int().min(0).default(2),
   AGENT_HISTORY_MESSAGES: numberFromEnv(20),
   AGENT_RUN_TIMEOUT_MS: numberFromEnv(15 * 60 * 1000),
