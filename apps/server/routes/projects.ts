@@ -1,18 +1,25 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 import { prisma } from "db";
+import { config } from "../config";
 import { requireAuth } from "../middleware/auth";
-import { runAgentForChat } from "../orchestrator";
+import { asyncHandler, HttpError } from "../lib/http";
+import { FixedWindowLimiter, rateLimit } from "../lib/rateLimit";
+import { clearBackupTimer, destroySandbox } from "../orchestrator/spawnSandbox";
 import {
-  clearBackupTimer,
-  destroySandbox,
-  spawnSandbox,
-} from "../orchestrator/spawnSandbox";
-import { ensureProjectSandbox } from "../orchestrator/ensureProjectSandbox";
+  ensureProjectSandbox,
+  forgetProjectSandbox,
+} from "../orchestrator/ensureProjectSandbox";
 import { backupSandboxToS3 } from "../orchestrator/sandboxBackup";
+import { listSandboxPath, readSandboxFile } from "../orchestrator/sandboxFs";
 import {
-  listSandboxPath,
-  readSandboxFile,
-} from "../orchestrator/sandboxFs";
+  cancelRun,
+  getActiveRunForProject,
+  getRunStream,
+  RunConflictError,
+  startRun,
+  TERMINAL_STATUSES,
+} from "../harness/runManager";
+import type { RunEvent, RunStatus } from "../harness/events";
 import {
   createProjectBodySchema,
   updateProjectBodySchema,
@@ -23,380 +30,256 @@ const projects = Router();
 
 projects.use(requireAuth);
 
-function chatTitleFromPrompt(prompt: string) {
-  if (prompt.length <= 60) {
-    return prompt;
-  }
-  return prompt.slice(0, 57) + "...";
-}
+const runLimiter = new FixedWindowLimiter(config.RATE_LIMIT_RUNS_PER_HOUR, 60 * 60 * 1000);
+const limitRuns = rateLimit(
+  runLimiter,
+  (req) => `runs:${req.userId}`,
+  "You've hit the hourly limit for AI requests. Please try again later."
+);
 
-async function saveSandboxOnProject(
-  projectId: string,
-  sandbox: { sandboxId: string; previewUrl: string | null }
-) {
-  return prisma.project.update({
-    where: { id: projectId },
-    data: {
-      sandboxId: sandbox.sandboxId,
-      previewUrl: sandbox.previewUrl,
-      s3Key: `projects/${projectId}`,
+const messagesInclude = {
+  chat: {
+    include: {
+      messages: { orderBy: { createdAt: "asc" as const } },
     },
-  });
+  },
+};
+
+function chatTitleFromPrompt(prompt: string) {
+  const clean = prompt.trim().replace(/\s+/g, " ");
+  if (clean.length <= 60) {
+    return clean;
+  }
+  return clean.slice(0, 57) + "...";
 }
 
-projects.post("/", async (req, res) => {
+function parseBody<T>(
+  schema: { safeParse: (input: unknown) => { success: true; data: T } | { success: false; error: { issues: { message: string }[] } } },
+  body: unknown
+): T {
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) {
+    throw new HttpError(400, parsed.error.issues[0]?.message || "Invalid body");
+  }
+  return parsed.data;
+}
+
+async function findOwnedProject(req: Request) {
+  const project = await prisma.project.findFirst({
+    where: { id: String(req.params.id), userId: req.userId! },
+    include: { chat: true },
+  });
+
+  if (!project) {
+    throw new HttpError(404, "Project not found");
+  }
+
+  return project;
+}
+
+async function startRunOrConflict(projectId: string, chatId: string, userMessageId: string) {
   try {
-    const parsed = createProjectBodySchema.safeParse(req.body);
-
-    if (!parsed.success) {
-      res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid body" });
-      return;
+    return await startRun({ projectId, chatId, userMessageId });
+  } catch (error) {
+    if (error instanceof RunConflictError) {
+      await prisma.message.delete({ where: { id: userMessageId } }).catch(() => {});
+      throw new HttpError(409, error.message, { runId: error.runId });
     }
+    throw error;
+  }
+}
 
-    const { prompt, name } = parsed.data;
-    const userId = req.userId!;
+projects.post(
+  "/",
+  limitRuns,
+  asyncHandler(async (req, res) => {
+    const { prompt, name } = parseBody(createProjectBodySchema, req.body);
 
     const project = await prisma.project.create({
       data: {
         name: name || chatTitleFromPrompt(prompt),
-        userId,
-        s3Key: null,
+        userId: req.userId!,
         chat: {
           create: {
             title: chatTitleFromPrompt(prompt),
             messages: {
-              create: {
-                role: "user",
-                content: prompt,
-              },
+              create: { role: "user", content: prompt },
             },
           },
         },
       },
-      include: {
-        chat: true,
-      },
+      include: messagesInclude,
     });
 
-    if (!project.chat) {
-      res.status(500).json({ error: "Chat was not created" });
-      return;
+    const firstMessage = project.chat?.messages[0];
+    if (!project.chat || !firstMessage) {
+      throw new HttpError(500, "Chat was not created");
     }
 
-    const sandbox = await spawnSandbox(project.id);
-
-    await prisma.project.update({
-      where: { id: project.id },
-      data: {
-        s3Key: `projects/${project.id}`,
-        sandboxId: sandbox.sandboxId,
-        previewUrl: sandbox.previewUrl,
-      },
+    const { runId } = await startRun({
+      projectId: project.id,
+      chatId: project.chat.id,
+      userMessageId: firstMessage.id,
     });
 
-    await runAgentForChat(project.chat.id);
+    res.status(201).json({ project, runId });
+  })
+);
 
-    const updated = await prisma.project.findUnique({
-      where: { id: project.id },
-      include: {
-        chat: {
-          include: {
-            messages: {
-              orderBy: { createdAt: "asc" },
-            },
-          },
-        },
-      },
-    });
-
-    res.status(201).json({ project: updated });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "Something went wrong" });
-  }
-});
-
-projects.get("/", async (req, res) => {
-  try {
-    const userId = req.userId!;
-
+projects.get(
+  "/",
+  asyncHandler(async (req, res) => {
     const list = await prisma.project.findMany({
-      where: { userId },
+      where: { userId: req.userId! },
       orderBy: { updatedAt: "desc" },
       include: {
-        chat: {
-          select: {
-            id: true,
-            title: true,
-            createdAt: true,
-          },
-        },
+        chat: { select: { id: true, title: true, createdAt: true } },
       },
     });
 
     res.json({ projects: list });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "Something went wrong" });
-  }
-});
+  })
+);
 
-projects.get("/:id", async (req, res) => {
-  try {
-    const userId = req.userId!;
-    const id = req.params.id;
-
+projects.get(
+  "/:id",
+  asyncHandler(async (req, res) => {
     const project = await prisma.project.findFirst({
-      where: { id, userId },
-      include: {
-        chat: {
-          include: {
-            messages: {
-              orderBy: { createdAt: "asc" },
-            },
-          },
-        },
-      },
+      where: { id: String(req.params.id), userId: req.userId! },
+      include: messagesInclude,
     });
 
     if (!project) {
-      res.status(404).json({ error: "Project not found" });
-      return;
+      throw new HttpError(404, "Project not found");
     }
+
+    res.json({ project, activeRun: getActiveRunForProject(project.id) });
+  })
+);
+
+projects.post(
+  "/:id/sandbox",
+  asyncHandler(async (req, res) => {
+    const project = await findOwnedProject(req);
+    const sandbox = await ensureProjectSandbox(project);
+    res.json(sandbox);
+  })
+);
+
+projects.get(
+  "/:id/files",
+  asyncHandler(async (req, res) => {
+    const project = await findOwnedProject(req);
+    const relativePath =
+      typeof req.query.path === "string" && req.query.path ? req.query.path : ".";
 
     const sandbox = await ensureProjectSandbox(project);
-    if (
-      sandbox.sandboxId !== project.sandboxId ||
-      sandbox.previewUrl !== project.previewUrl
-    ) {
-      await saveSandboxOnProject(project.id, sandbox);
+
+    try {
+      const entries = await listSandboxPath(sandbox.sandboxId, relativePath);
+      res.json({ path: relativePath, entries });
+    } catch (error) {
+      throw new HttpError(
+        400,
+        error instanceof Error ? error.message : "Failed to list files"
+      );
     }
+  })
+);
 
-    const fresh = await prisma.project.findFirst({
-      where: { id, userId },
-      include: {
-        chat: {
-          include: {
-            messages: {
-              orderBy: { createdAt: "asc" },
-            },
-          },
-        },
-      },
-    });
-
-    res.json({ project: fresh });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "Something went wrong" });
-  }
-});
-
-projects.get("/:id/files", async (req, res) => {
-  try {
-    const userId = req.userId!;
-    const id = req.params.id;
-    const relativePath =
-      typeof req.query.path === "string" && req.query.path
-        ? req.query.path
-        : ".";
-
-    const project = await prisma.project.findFirst({
-      where: { id, userId },
-    });
-
-    if (!project) {
-      res.status(404).json({ error: "Project not found" });
-      return;
-    }
-
-    const sandbox = await ensureProjectSandbox(project);
-    if (sandbox.sandboxId !== project.sandboxId) {
-      await saveSandboxOnProject(project.id, sandbox);
-    }
-
-    const entries = await listSandboxPath(sandbox.sandboxId, relativePath);
-    res.json({ path: relativePath, entries });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({
-      error: error instanceof Error ? error.message : "Failed to list files",
-    });
-  }
-});
-
-projects.get("/:id/files/content", async (req, res) => {
-  try {
-    const userId = req.userId!;
-    const id = req.params.id;
-    const relativePath =
-      typeof req.query.path === "string" ? req.query.path : "";
+projects.get(
+  "/:id/files/content",
+  asyncHandler(async (req, res) => {
+    const project = await findOwnedProject(req);
+    const relativePath = typeof req.query.path === "string" ? req.query.path : "";
 
     if (!relativePath) {
-      res.status(400).json({ error: "path is required" });
-      return;
-    }
-
-    const project = await prisma.project.findFirst({
-      where: { id, userId },
-    });
-
-    if (!project) {
-      res.status(404).json({ error: "Project not found" });
-      return;
+      throw new HttpError(400, "path is required");
     }
 
     const sandbox = await ensureProjectSandbox(project);
-    if (sandbox.sandboxId !== project.sandboxId) {
-      await saveSandboxOnProject(project.id, sandbox);
+
+    try {
+      const content = await readSandboxFile(sandbox.sandboxId, relativePath);
+      res.json({ path: relativePath, content });
+    } catch (error) {
+      throw new HttpError(
+        400,
+        error instanceof Error ? error.message : "Failed to read file"
+      );
     }
+  })
+);
 
-    const content = await readSandboxFile(sandbox.sandboxId, relativePath);
-    res.json({ path: relativePath, content });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({
-      error: error instanceof Error ? error.message : "Failed to read file",
-    });
-  }
-});
-
-projects.patch("/:id", async (req, res) => {
-  try {
-    const parsed = updateProjectBodySchema.safeParse(req.body);
-
-    if (!parsed.success) {
-      res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid body" });
-      return;
-    }
-
-    const userId = req.userId!;
-    const id = req.params.id;
-
-    const existing = await prisma.project.findFirst({
-      where: { id, userId },
-    });
-
-    if (!existing) {
-      res.status(404).json({ error: "Project not found" });
-      return;
-    }
+projects.patch(
+  "/:id",
+  asyncHandler(async (req, res) => {
+    const data = parseBody(updateProjectBodySchema, req.body);
+    const existing = await findOwnedProject(req);
 
     const project = await prisma.project.update({
-      where: { id },
-      data: parsed.data,
+      where: { id: existing.id },
+      data,
       include: {
-        chat: {
-          select: {
-            id: true,
-            title: true,
-            createdAt: true,
-          },
-        },
+        chat: { select: { id: true, title: true, createdAt: true } },
       },
     });
 
     res.json({ project });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "Something went wrong" });
-  }
-});
+  })
+);
 
-projects.delete("/:id", async (req, res) => {
-  try {
-    const userId = req.userId!;
-    const id = req.params.id;
+projects.delete(
+  "/:id",
+  asyncHandler(async (req, res) => {
+    const existing = await findOwnedProject(req);
 
-    const existing = await prisma.project.findFirst({
-      where: { id, userId },
-      include: { chat: true },
-    });
-
-    if (!existing) {
-      res.status(404).json({ error: "Project not found" });
-      return;
+    const active = getActiveRunForProject(existing.id);
+    if (active) {
+      cancelRun(existing.id, active.runId);
     }
 
+    clearBackupTimer(existing.id);
+    forgetProjectSandbox(existing.id);
+
     if (existing.sandboxId) {
-      await backupSandboxToS3(existing.sandboxId, existing.id).catch((error) => {
-        console.error("Failed to backup sandbox before destroy", error);
-      });
-      clearBackupTimer(existing.id);
-      await destroySandbox(existing.sandboxId).catch((error) => {
+      const sandboxId = existing.sandboxId;
+      void destroySandbox(sandboxId).catch((error) => {
         console.error("Failed to destroy sandbox", error);
       });
     }
 
-    await prisma.$transaction(async (tx) => {
-      if (existing.chat) {
-        await tx.message.deleteMany({
-          where: { chatId: existing.chat.id },
-        });
-        await tx.chat.delete({
-          where: { id: existing.chat.id },
-        });
-      }
-      await tx.project.delete({
-        where: { id },
-      });
-    });
+    await prisma.project.delete({ where: { id: existing.id } });
 
     res.json({ ok: true });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "Something went wrong" });
-  }
-});
+  })
+);
 
-projects.get("/:id/chat", async (req, res) => {
-  try {
-    const userId = req.userId!;
-    const id = req.params.id;
-
+projects.get(
+  "/:id/chat",
+  asyncHandler(async (req, res) => {
     const project = await prisma.project.findFirst({
-      where: { id, userId },
-      include: {
-        chat: {
-          include: {
-            messages: {
-              orderBy: { createdAt: "asc" },
-            },
-          },
-        },
-      },
+      where: { id: String(req.params.id), userId: req.userId! },
+      include: messagesInclude,
     });
 
     if (!project) {
-      res.status(404).json({ error: "Project not found" });
-      return;
+      throw new HttpError(404, "Project not found");
     }
-
     if (!project.chat) {
-      res.status(404).json({ error: "Chat not found" });
-      return;
+      throw new HttpError(404, "Chat not found");
     }
 
     res.json({ chat: project.chat });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "Something went wrong" });
-  }
-});
+  })
+);
 
-projects.get("/:id/messages", async (req, res) => {
-  try {
-    const userId = req.userId!;
-    const id = req.params.id;
-
-    const project = await prisma.project.findFirst({
-      where: { id, userId },
-      include: { chat: true },
-    });
-
-    if (!project || !project.chat) {
-      res.status(404).json({ error: "Project not found" });
-      return;
+projects.get(
+  "/:id/messages",
+  asyncHandler(async (req, res) => {
+    const project = await findOwnedProject(req);
+    if (!project.chat) {
+      throw new HttpError(404, "Chat not found");
     }
 
     const messages = await prisma.message.findMany({
@@ -405,62 +288,130 @@ projects.get("/:id/messages", async (req, res) => {
     });
 
     res.json({ messages });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "Something went wrong" });
-  }
-});
+  })
+);
 
-projects.post("/:id/messages", async (req, res) => {
-  try {
-    const parsed = createMessageBodySchema.safeParse(req.body);
+projects.post(
+  "/:id/messages",
+  limitRuns,
+  asyncHandler(async (req, res) => {
+    const { content } = parseBody(createMessageBodySchema, req.body);
+    const project = await findOwnedProject(req);
 
-    if (!parsed.success) {
-      res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid body" });
-      return;
+    if (!project.chat) {
+      throw new HttpError(404, "Chat not found");
     }
 
-    const userId = req.userId!;
-    const id = req.params.id;
-
-    const project = await prisma.project.findFirst({
-      where: { id, userId },
-      include: { chat: true },
-    });
-
-    if (!project || !project.chat) {
-      res.status(404).json({ error: "Project not found" });
-      return;
-    }
-
-    const sandbox = await ensureProjectSandbox(project);
-    if (sandbox.sandboxId !== project.sandboxId) {
-      await saveSandboxOnProject(project.id, sandbox);
+    const active = getActiveRunForProject(project.id);
+    if (active) {
+      throw new HttpError(409, new RunConflictError(active.runId).message, {
+        runId: active.runId,
+      });
     }
 
     const message = await prisma.message.create({
-      data: {
-        role: "user",
-        content: parsed.data.content,
-        chatId: project.chat.id,
-      },
+      data: { role: "user", content, chatId: project.chat.id },
     });
 
-    const assistantMessage = await runAgentForChat(project.chat.id);
+    const { runId } = await startRunOrConflict(project.id, project.chat.id, message.id);
 
-    await prisma.project.update({
-      where: { id },
-      data: { updatedAt: new Date() },
+    res.status(202).json({ message, runId });
+  })
+);
+
+projects.get(
+  "/:id/runs/active",
+  asyncHandler(async (req, res) => {
+    const project = await findOwnedProject(req);
+    res.json({ run: getActiveRunForProject(project.id) });
+  })
+);
+
+projects.post(
+  "/:id/runs/:runId/cancel",
+  asyncHandler(async (req, res) => {
+    const project = await findOwnedProject(req);
+    const cancelled = cancelRun(project.id, String(req.params.runId));
+
+    if (!cancelled) {
+      throw new HttpError(404, "No active run with that id");
+    }
+
+    res.status(202).json({ ok: true });
+  })
+);
+
+projects.get(
+  "/:id/runs/:runId/events",
+  asyncHandler(async (req, res) => {
+    const project = await findOwnedProject(req);
+    const runId = String(req.params.runId);
+
+    const run = await prisma.agentRun.findFirst({
+      where: { id: runId, chatId: project.chat?.id ?? "" },
+      include: { assistantMessage: true },
     });
 
-    res.status(201).json({
-      message,
-      assistantMessage,
-    });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "Something went wrong" });
-  }
-});
+    if (!run) {
+      throw new HttpError(404, "Run not found");
+    }
+
+    const afterRaw = req.query.after ?? req.header("Last-Event-ID");
+    const after = Number(afterRaw) || 0;
+
+    res.status(200);
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders();
+
+    const send = (event: RunEvent) => {
+      res.write(`id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`);
+    };
+
+    const stream = getRunStream(runId);
+
+    if (!stream) {
+      const status = run.status as RunStatus;
+      send({
+        type: "run.finished",
+        runId,
+        seq: Number.MAX_SAFE_INTEGER,
+        ts: Date.now(),
+        status: TERMINAL_STATUSES.includes(status) ? status : "failed",
+        message: run.assistantMessage ?? undefined,
+        error: run.error ?? (TERMINAL_STATUSES.includes(status) ? undefined : "Run was interrupted"),
+      });
+      res.end();
+      return;
+    }
+
+    const heartbeat = setInterval(() => {
+      res.write(": ping\n\n");
+    }, 15_000);
+
+    let unsubscribe = () => {};
+    const cleanup = () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    };
+
+    unsubscribe = stream.subscribe((event) => {
+      send(event);
+      if (event.type === "run.finished") {
+        cleanup();
+        res.end();
+      }
+    }, after);
+
+    if (stream.isClosed && !res.writableEnded) {
+      cleanup();
+      res.end();
+    }
+
+    req.on("close", cleanup);
+  })
+);
 
 export default projects;

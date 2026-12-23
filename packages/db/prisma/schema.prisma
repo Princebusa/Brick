@@ -26,23 +26,48 @@ model Project {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
   chat       Chat?
-  user       User     @relation(fields: [userId], references: [id])
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, updatedAt])
 }
 
 model Chat {
-  id        String    @id @default(cuid())
+  id        String     @id @default(cuid())
   title     String
-  projectId String    @unique
-  createdAt DateTime  @default(now())
-  project   Project   @relation(fields: [projectId], references: [id])
+  projectId String     @unique
+  createdAt DateTime   @default(now())
+  project   Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
   messages  Message[]
+  runs      AgentRun[]
 }
 
 model Message {
-  id        String   @id @default(cuid())
+  id        String    @id @default(cuid())
   role      String
   content   String
+  parts     Json?
   chatId    String
-  createdAt DateTime @default(now())
-  chat      Chat     @relation(fields: [chatId], references: [id])
+  createdAt DateTime  @default(now())
+  chat      Chat      @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  run       AgentRun? @relation("RunMessage")
+
+  @@index([chatId, createdAt])
+}
+
+model AgentRun {
+  id                 String    @id @default(cuid())
+  chatId             String
+  status             String    @default("queued")
+  error              String?
+  model              String?
+  steps              Int       @default(0)
+  userMessageId      String?
+  assistantMessageId String?   @unique
+  startedAt          DateTime  @default(now())
+  finishedAt         DateTime?
+  chat               Chat      @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  assistantMessage   Message?  @relation("RunMessage", fields: [assistantMessageId], references: [id], onDelete: SetNull)
+
+  @@index([chatId, startedAt])
+  @@index([status])
 }

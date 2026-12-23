@@ -5,7 +5,9 @@
   "private": true,
   "scripts": {
     "dev": "bun run --watch index.ts",
-    "start": "bun run index.ts"
+    "start": "bun run index.ts",
+    "test": "bun test",
+    "check-types": "tsc --noEmit -p ."
   },
   "devDependencies": {
     "@types/bun": "latest",

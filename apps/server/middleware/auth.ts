@@ -1,13 +1,8 @@
 import type { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
+import { config } from "../config";
 
-const JWT_SECRET = process.env.JWT_SECRET;
-
-if (!JWT_SECRET) {
-  throw new Error("JWT_SECRET is not set");
-}
-
-export { JWT_SECRET };
+export const JWT_SECRET = config.JWT_SECRET;
 
 declare global {
   namespace Express {
@@ -18,7 +13,7 @@ declare global {
 }
 
 export function requireAuth(req: Request, res: Response, next: NextFunction) {
-  const token = req.cookies.token;
+  const token = req.cookies?.token;
 
   if (!token) {
     res.status(401).json({ error: "Not authenticated" });

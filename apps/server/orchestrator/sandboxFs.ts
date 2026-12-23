@@ -50,7 +50,7 @@ export async function listSandboxPath(
       continue;
     }
 
-    const isDir = entry.type === FileType.DIR || entry.type === "dir";
+    const isDir = entry.type === FileType.DIR;
 
     result.push({
       name: entry.name,

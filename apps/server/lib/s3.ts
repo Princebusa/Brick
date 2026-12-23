@@ -3,31 +3,36 @@ import {
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
+import { config } from "../config";
 
-function getBucket() {
-  return process.env.S3_BUCKET || "";
-}
+let client: S3Client | null = null;
 
 function getClient() {
-  const region = process.env.AWS_REGION || "us-east-1";
+  if (!client) {
+    client = new S3Client({
+      region: config.AWS_REGION,
+      credentials:
+        config.AWS_ACCESS_KEY_ID && config.AWS_SECRET_ACCESS_KEY
+          ? {
+              accessKeyId: config.AWS_ACCESS_KEY_ID,
+              secretAccessKey: config.AWS_SECRET_ACCESS_KEY,
+            }
+          : undefined,
+    });
+  }
+  return client;
+}
 
-  return new S3Client({
-    region,
-    credentials:
-      process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY
-        ? {
-            accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-            secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
-          }
-        : undefined,
-  });
+function requireBucket() {
+  if (!config.S3_BUCKET) {
+    throw new Error("S3_BUCKET is not set");
+  }
+  return config.S3_BUCKET;
 }
 
 export function isS3Configured() {
   return Boolean(
-    getBucket() &&
-      process.env.AWS_ACCESS_KEY_ID &&
-      process.env.AWS_SECRET_ACCESS_KEY
+    config.S3_BUCKET && config.AWS_ACCESS_KEY_ID && config.AWS_SECRET_ACCESS_KEY
   );
 }
 
@@ -36,15 +41,9 @@ export function projectBackupKey(projectId: string) {
 }
 
 export async function uploadToS3(key: string, body: Uint8Array) {
-  const bucket = getBucket();
-  if (!bucket) {
-    throw new Error("S3_BUCKET is not set");
-  }
-
-  const client = getClient();
-  await client.send(
+  await getClient().send(
     new PutObjectCommand({
-      Bucket: bucket,
+      Bucket: requireBucket(),
       Key: key,
       Body: body,
       ContentType: "application/gzip",
@@ -53,17 +52,10 @@ export async function uploadToS3(key: string, body: Uint8Array) {
 }
 
 export async function downloadFromS3(key: string) {
-  const bucket = getBucket();
-  if (!bucket) {
-    throw new Error("S3_BUCKET is not set");
-  }
-
-  const client = getClient();
-
   try {
-    const result = await client.send(
+    const result = await getClient().send(
       new GetObjectCommand({
-        Bucket: bucket,
+        Bucket: requireBucket(),
         Key: key,
       })
     );

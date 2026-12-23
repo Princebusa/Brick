@@ -1,30 +1,28 @@
 import { Sandbox } from "e2b";
+import { config } from "../config";
 import { backupSandboxToS3 } from "./sandboxBackup";
 
-const DEFAULT_TIMEOUT_MS = 60 * 60 * 1000;
-const PREVIEW_PORT = 5173;
+export const PREVIEW_PORT = 5173;
 const BACKUP_BEFORE_MS = 5 * 60 * 1000;
 
 const backupTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-function scheduleBackupBeforeTimeout(
+export function scheduleBackupBeforeTimeout(
   projectId: string,
   sandboxId: string,
-  timeoutMs: number
+  timeoutMs = config.E2B_TIMEOUT_MS
 ) {
-  const existing = backupTimers.get(projectId);
-  if (existing) {
-    clearTimeout(existing);
-  }
+  clearBackupTimer(projectId);
 
   const delay = Math.max(timeoutMs - BACKUP_BEFORE_MS, 30_000);
 
   const timer = setTimeout(() => {
+    backupTimers.delete(projectId);
     backupSandboxToS3(sandboxId, projectId).catch((error) => {
       console.error(`Failed to backup project ${projectId} before timeout`, error);
     });
-    backupTimers.delete(projectId);
   }, delay);
+  timer.unref?.();
 
   backupTimers.set(projectId, timer);
 }
@@ -37,17 +35,22 @@ export function clearBackupTimer(projectId: string) {
   }
 }
 
-export async function spawnSandbox(projectId: string) {
-  const template = process.env.E2B_TEMPLATE;
-  const timeoutMs = Number(process.env.E2B_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS;
+export function clearAllBackupTimers() {
+  for (const timer of backupTimers.values()) {
+    clearTimeout(timer);
+  }
+  backupTimers.clear();
+}
 
+export async function spawnSandbox(projectId: string) {
+  const timeoutMs = config.E2B_TIMEOUT_MS;
   const options = {
     timeoutMs,
     metadata: { projectId },
   };
 
-  const sandbox = template
-    ? await Sandbox.create(template, options)
+  const sandbox = config.E2B_TEMPLATE
+    ? await Sandbox.create(config.E2B_TEMPLATE, options)
     : await Sandbox.create(options);
 
   const previewUrl = `https://${sandbox.getHost(PREVIEW_PORT)}`;
@@ -58,6 +61,11 @@ export async function spawnSandbox(projectId: string) {
     sandboxId: sandbox.sandboxId,
     previewUrl,
   };
+}
+
+export async function extendSandbox(projectId: string, sandboxId: string) {
+  await Sandbox.setTimeout(sandboxId, config.E2B_TIMEOUT_MS);
+  scheduleBackupBeforeTimeout(projectId, sandboxId);
 }
 
 export async function destroySandbox(sandboxId: string) {
